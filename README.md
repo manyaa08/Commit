@@ -566,6 +566,34 @@ Port the agent to Windows after macOS works.
 
 Put all OS-specific code in `agent/platform/macos.py` and `agent/platform/windows.py` behind the same small set of functions (e.g. `get_frontmost_app()`, `set_dnd(on)`, `notify()`, `ask()`), so the rest of the code does not change.
 
+### 11.1 What was built
+
+`agent/platform/__init__.py` picks `windows.py` when `sys.platform == "win32"`. It has the same functions, arguments and "nothing happened" results as `macos.py`, plus three flags that both files define: `SUPPORTS_DND_CONTROL`, `NEEDS_PERMISSION_SETUP` and `KEYCHAIN_NAME`.
+
+| Part | How it works on Windows |
+|---|---|
+| Keyboard/mouse | The same `pynput` code as macOS. No permission step is needed |
+| Frontmost app | `win32gui.GetForegroundWindow` → `win32process.GetWindowThreadProcessId` → `psutil` gives the program's `.exe` → the program's **File description** from its version info (the name Task Manager shows, e.g. "Google Chrome", "Microsoft PowerPoint", "Visual Studio Code"). If there is none, the `.exe` name without ".exe". Store (UWP) apps, which appear as `ApplicationFrameHost`, are resolved through their child window. Every screen saver is reported as "Screen saver". **Window titles are never read** (no `GetWindowText`; a test checks this) |
+| Tray icon | `agent/tray.py` (`pystray` + `Pillow`): the same menu as the macOS menu bar. Both menus call the shared `agent/menu_actions.py`. The dot colour shows the state, hovering shows it as text, and a left click opens the dashboard. Actions that show dialogs run on a background thread, one at a time |
+| Notifications | Toasts with `winotify` (app name "Commit") |
+| Dialogs | `agent/platform/windows_dialog.py`: a small Tk window in its own `pythonw` process. It reads the question as JSON on stdin, prints the answer as JSON on stdout, and closes itself after the timeout, like `osascript` on macOS. Keys are ignored for the first second, so a keystroke meant for another app cannot answer it |
+| Do Not Disturb | Windows has no public API for apps to switch DND. `SUPPORTS_DND_CONTROL = False`, so when the user says Yes (or in automatic mode), `DndController` shows a notification asking them to turn on Do Not Disturb and opens **Settings → System → Notifications** (`ms-settings:notifications`). After `dnd.duration_minutes` a reminder **dialog** says they can turn it off again (a dialog, because Windows hides notifications during DND). macOS behaviour is unchanged |
+| Onboarding | Skips the macOS permission and Shortcuts steps. One screen explains manual DND and Windows **priority notifications** (the "urgent = allowlist" idea) |
+| Keychain | `keyring` → Windows Credential Manager |
+| Data | Database and reports in `%LOCALAPPDATA%\Commit\Commit\`, log in `%LOCALAPPDATA%\Commit\Commit\Logs\` (written as UTF-8) |
+| Config | Windows names added: `LockApp`, "Windows Logon User Interface Host" and "Screen saver" are ignored, `pythonw` is one of Commit's own apps, plus "Zoom Meetings", "Opera Internet Browser" and the Office apps |
+
+Tests: `tests/test_windows_platform.py` replaces the win32 modules, `psutil`, `winotify` and `subprocess` with fakes, so it runs on any OS. Three tests use the real Windows APIs and are skipped elsewhere. `tests/test_menus.py` checks both menus against the shared actions (the macOS menu bar with a stand-in for `rumps`).
+
+### 11.2 Still limited on Windows
+
+- **Do Not Disturb is manual**: Commit asks, and reminds when the time is up, but cannot switch it itself.
+- **Elevated (administrator) windows**: while one is in front, Windows does not pass its keyboard/mouse events to a normal program, so those minutes look idle. Its app name is still recorded. Running Commit as administrator avoids this.
+- **Antivirus** software may flag Commit because it uses a system-wide keyboard hook (it only counts keys; see P1).
+- **App names** come from each program's File description. A few programs have an empty or odd one (then the `.exe` name is used). Check names on the dashboard's Developer page and add them to `app_categories`.
+- Toasts show the name "Commit" without an app icon, because Commit is not installed as a Windows app. There is no installer or autostart: Commit is started from a terminal.
+- Tested on Windows 11 with Python 3.14. Windows 10 should work but is untested.
+
 ---
 
 ## 12. Future extensions (do NOT build now)
@@ -842,12 +870,15 @@ commit/
 │   ├── decisions.py             # when to suggest DND / break
 │   ├── actions.py               # DND, notifications, dialogs
 │   ├── feedback.py              # 👍/👎 and check-ins
-│   ├── menubar.py
+│   ├── menubar.py               # macOS menu bar (rumps)
+│   ├── tray.py                  # Windows tray icon (pystray), Phase 4
+│   ├── menu_actions.py          # what each menu item does, shared by menubar.py and tray.py
 │   ├── consent.py
 │   ├── storage.py               # SQLite helpers
 │   └── platform/
 │       ├── macos.py
-│       └── windows.py           # Phase 4
+│       ├── windows.py           # Phase 4
+│       └── windows_dialog.py    # Phase 4: one Tk dialog, run in its own pythonw process
 ├── server/
 │   ├── README.md
 │   ├── app.py                   # FastAPI routes
@@ -881,7 +912,7 @@ commit/
 Write these out fully in each folder's README as each phase is built. The expected flow:
 
 ### 19.1 Requirements
-- macOS (Phase 1–3), Windows later.
+- macOS, or Windows 10/11 (Phase 4; full Windows steps in [19.8](#198-windows-phase-4)).
 - Python 3.11+, Node.js LTS (for the dashboard), Google Chrome.
 - Optional: **Ollama** for the local LLM (`ollama pull llama3.2:3b`).
 
@@ -923,6 +954,49 @@ npm run build       # the server then serves dashboard/dist
 pytest
 ```
 
+### 19.8 Windows (Phase 4)
+
+Everything runs in **PowerShell** from the project folder. No administrator rights are needed.
+
+1. **Install** Python 3.14 (python.org, or `winget install Python.Python.3.14`), Node.js LTS and Google Chrome.
+   Use the same Python minor version as the Mac: the model files need `scikit-learn==1.9.1` exactly.
+2. **Python packages**
+   ```powershell
+   py -3.14 -m venv venv
+   venv\Scripts\activate          # if PowerShell refuses: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+   pip install -r requirements.txt
+   ```
+   The Windows-only packages (`pywin32`, `psutil`, `pystray`, `Pillow`, `winotify`) are marked
+   `; sys_platform == "win32"` in `requirements.txt` and install automatically. The macOS ones are skipped.
+3. **Dashboard**
+   ```powershell
+   cd dashboard
+   npm install
+   npm run build
+   cd ..
+   ```
+4. **Run**
+   ```powershell
+   python -m agent.main
+   ```
+   - First run: the welcome dialog, the five consent switches, then one screen about Do Not Disturb
+     (**Open settings** shows Settings → System → Notifications, where you can choose priority notifications).
+     There are no permission steps and no Shortcuts on Windows.
+   - Then the **tray icon** appears (a black circle; it may be hidden under the **^** arrow on the taskbar; drag it
+     onto the taskbar to keep it visible). Hover over it to see **Commit · Learning** while it calibrates for 15 active minutes.
+   - Right-click the icon for the menu; left-click opens the dashboard. Keep the terminal open; stop Commit with **tray → Quit**.
+   - Antivirus or SmartScreen may warn about keyboard monitoring the first time. Commit only counts keys (P1).
+5. **Dashboard**: left-click the tray icon, or open `http://127.0.0.1:8765`.
+6. **Extension**: `chrome://extensions` (or `brave://extensions`, `edge://extensions`) → Developer mode → **Load unpacked** →
+   choose `extension\`. Pairing token: **tray → Settings → Extension pairing token…** (the text is already selected: Ctrl+C).
+7. **Check app names**: dashboard → Settings → **Developer mode** on → Developer page. Each activity event lists the app
+   names Commit saw. Add any that are missing to `app_categories` (or change them on the Activity page).
+8. **Tests**: `pytest`. On Windows, one test briefly shows a real dialog that closes by itself.
+
+Where things are stored on Windows: database `%LOCALAPPDATA%\Commit\Commit\commit.db`, weekly PDFs in
+`%LOCALAPPDATA%\Commit\Commit\reports\`, log `%LOCALAPPDATA%\Commit\Commit\Logs\commit.log`, API key in
+**Credential Manager → Windows Credentials** (entry "Commit").
+
 ---
 
 ## 20. Known limitations (be honest about these)
@@ -932,9 +1006,14 @@ pytest
 3. **Small, specific dataset.** 25 lab participants in the Netherlands; our study adds a few more. Results may not generalise widely.
 4. **Individual differences are large.** Generic models struggle on new people; personalisation is essential.
 5. **Notification filtering depends on the OS.** We switch Do Not Disturb on/off; the OS decides what gets through based on the user's allowlist. We cannot judge urgency from message content.
-6. **Windows DND control is limited** (see Phase 4).
+6. **Windows cannot switch Do Not Disturb from an app.** On Windows, Commit asks the user to turn it on (and opens the
+   settings page), then reminds them to turn it off. See [11.2](#112-still-limited-on-windows).
 7. **Incognito and private sites** are intentionally reported with no detail.
 8. **Not a medical tool.** It gives gentle suggestions only. It must never be used for performance appraisal, hiring, monitoring employees, or exams.
+9. **Windows: elevated (administrator) windows hide input.** Commit cannot see keys typed (or mouse use) in a window running
+   as administrator, unless Commit itself runs as administrator. Those minutes look idle.
+10. **Windows: antivirus may flag the keyboard hook.** Counting keystrokes system-wide uses the same Windows mechanism as
+    key-loggers, so some antivirus programs warn about it, even though Commit only counts keys and never stores them (P1).
 
 ---
 
