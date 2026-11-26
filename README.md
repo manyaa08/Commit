@@ -516,7 +516,7 @@ Contents (**domains and categories only, never titles**):
 
 | Screen | Contents |
 |---|---|
-| **Home** | Greeting ("Good morning, <name>") · row of stat cards: Active time today, Focus (Neutral) time, Interrupted time, Pressured time, Breaks taken, Current load score (**yellow highlight card**) · Today's timeline (condition bands across the day) · Recent alerts with 👍/👎 buttons |
+| **Home** | Greeting ("Good morning, <name>") · row of stat cards: Active time today, Focus (Neutral) time, Interrupted time, Pressured time, Breaks taken, Current load score (**yellow highlight card**) · Continuous condition timeline from yesterday's local midnight through now · Recent alerts with 👍/👎 buttons |
 | **Activity** | Time by category (simple bars) · Top apps · Top domains · Day-by-day bars for the week · Edit a domain's category |
 | **Weekly report** | The Phase 2 report as cards · **Download PDF** button |
 | **Alerts** | List of all DND and break suggestions with time, reason (e.g. "App switches 3× your normal"), user action, and feedback |
@@ -670,7 +670,7 @@ FastAPI on `127.0.0.1` (default port `8765`). Extension requests must include th
 | POST | `/api/web/heartbeat` | Extension | `{domain?, title?, category?, seconds}` → categorise and store (title discarded) |
 | GET | `/api/private-domains` | Extension, Dashboard | List private domains |
 | POST / DELETE | `/api/private-domains` | Extension, Dashboard | Add / remove a private domain |
-| GET | `/api/today` | Dashboard | Stat cards + today's timeline |
+| GET | `/api/today` | Dashboard | Daily stat cards and the continuous timeline for yesterday and today |
 | GET | `/api/week?start=YYYY-MM-DD` | Dashboard | Weekly report data |
 | GET | `/api/report/pdf?start=YYYY-MM-DD` | Dashboard | Download the weekly PDF |
 | GET | `/api/activity` | Dashboard | Time by category, apps, domains |
